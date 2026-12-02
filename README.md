@@ -114,9 +114,9 @@ Any client that supports MCP over stdio (e.g. Windsurf, Continue, custom setups)
 | `set_checklist_item` | Check/uncheck one checklist item by index or text |
 | `get_card_context` | Card + board (title/goal) + sibling cards. Siblings are compact (`id`, `cardKey`, `title`, `priority`, `labels`, `listId`, `assignee`, `dueDate`, `agentStatus`) and capped by `siblingLimit` (default 50, `0` = none); use `get_card` for full detail |
 | `report_feedback` | Send feedback to the Dueey team. The AI is prompted to call it whenever something it needs isn't available |
-| `get_data` | Full export — all workspaces, boards, lists, cards |
+| `get_data` | Full export — all workspaces, boards, lists, cards; card history only with `includeHistory: true` |
 
-Responses are unindented JSON. Card writes (`create_card`, `update_card`, `move_card`, `set_checklist_item`, `archive_card`, `restore_card`) return a short confirmation (`id`, `cardKey`, `title`, `listId`, `changed`, short stored `values`, `unconfirmed` for anything the API ignored or altered, label warnings) instead of the card; use `get_card` to read it. `get_card_context` and `claim_next_card` omit activity history.
+Responses are unindented JSON. Card writes (`create_card`, `update_card`, `move_card`, `set_checklist_item`, `archive_card`, `restore_card`) return a short confirmation (`id`, `cardKey`, `title`, `listId`, `changed`, short stored `values`, `unconfirmed` for anything the API ignored or altered, label warnings) instead of the card; use `get_card` to read it. `get_card_context` and `claim_next_card` omit activity history. So do `get_board`, `list_lists` (unless `activity` is named in `fields`) and the board/list write tools. `list_cards` and `search_cards` omit each card's `activity`, `comments`, `attachments` and `agentLog` unless named in `fields`; `query_cards` never returns them.
 
 ---
 
