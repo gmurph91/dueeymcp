@@ -101,7 +101,7 @@ Any client that supports MCP over stdio (e.g. Windsurf, Continue, custom setups)
 | `list_labels` | Label names available on a board (with color); pass them in `labels` on `create_card`/`update_card` |
 | `list_lists` | Lists/columns for a board (includes `role`); `create_list` / `update_list` accept `role`: `backlog` \| `up_next` \| `needs_me` \| `done` |
 | `list_cards` | Cards filtered by board or list |
-| `get_card` | Single card by UUID or cardKey (e.g. `SWAT-42`) |
+| `get_card` | Single card by UUID or cardKey (e.g. `SWAT-42`); activity history only with `includeActivity: true` or `activity` in `fields` |
 | `create_card` | Create a card with title, description, priority, labels (by name; unknown names are auto-created on the board), dates, checklist, acceptance criteria, technical notes, effort estimate, file hints, agent target |
 | `update_card` | Update any card field; use `listId` to move a card. Agent fields: `agentStatus` (incl. `needs_input`), `agentQuestion`, `agentSessionId`, `agentSession` (upsert into the capped session history) |
 | `list_workspaces` | Workspaces you can access (IDs for `list_boards` / `create_board`) |
@@ -115,6 +115,8 @@ Any client that supports MCP over stdio (e.g. Windsurf, Continue, custom setups)
 | `get_card_context` | Card + board (title/goal) + sibling cards. Siblings are compact (`id`, `cardKey`, `title`, `priority`, `labels`, `listId`, `assignee`, `dueDate`, `agentStatus`) and capped by `siblingLimit` (default 50, `0` = none); use `get_card` for full detail |
 | `report_feedback` | Send feedback to the Dueey team. The AI is prompted to call it whenever something it needs isn't available |
 | `get_data` | Full export — all workspaces, boards, lists, cards |
+
+Responses are unindented JSON. Card writes (`create_card`, `update_card`, `move_card`, `set_checklist_item`, `archive_card`, `restore_card`) return a short confirmation (`id`, `cardKey`, `title`, `listId`, `changed`, short stored `values`, label warnings) instead of the card; use `get_card` to read it. `get_card_context` and `claim_next_card` omit activity history.
 
 ---
 

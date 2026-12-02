@@ -13,6 +13,56 @@ const BASE_URL = (process.env.DUEEY_API_URL ?? "https://dueey.com/api/v1").repla
 const SIBLING_FIELDS = "id,cardKey,title,priority,labels,listId,assignee,dueDate,agentStatus";
 const DEFAULT_SIBLING_LIMIT = 50;
 
+/** Write replies echo a stored value only if its JSON is at most this long; bigger fields are named only. */
+const MAX_ECHO_CHARS = 120;
+
+const CONFIRMATION_NOTE =
+  " Returns a short confirmation, not the full card: {id, cardKey, title, listId, changed: [field names], values: {stored values of the short ones}}. A field the reply can't confirm is listed in `unconfirmed`. Use get_card for the full card (includeActivity: true for its history).";
+
+type Json = Record<string, unknown>;
+
+/** Compact reply for a card write. `sent` is the fields the caller asked to set; values come from the stored card. */
+function confirmCard(card: Json, sent: Json, extra: Json = {}) {
+  const changed: string[] = [];
+  const unconfirmed: string[] = [];
+  const values: Json = {};
+  for (const [key, requested] of Object.entries(sent)) {
+    if (requested === undefined) continue;
+    // agentSession upserts into the session history; the card has no field of that name.
+    if (key === "agentSession") {
+      (card.agentSessions ? changed : unconfirmed).push(key);
+      if (!("agentSessionId" in sent)) values.agentSessionId = card.agentSessionId ?? null;
+      continue;
+    }
+    const stored = card[key] ?? null;
+    // Missing from the card after setting a value, or still there after clearing it: don't claim it changed.
+    const applied = requested === null ? stored === null : stored !== null;
+    (applied ? changed : unconfirmed).push(key);
+    if (key !== "title" && key !== "listId" && JSON.stringify(stored).length <= MAX_ECHO_CHARS) values[key] = stored;
+  }
+  const warnings = Object.fromEntries(
+    ["labelsCreated", "labelWarnings"].filter((k) => card[k] !== undefined).map((k) => [k, card[k]])
+  );
+  return {
+    id: card.id,
+    cardKey: card.cardKey,
+    title: card.title,
+    listId: card.listId,
+    changed,
+    ...(Object.keys(values).length > 0 ? { values } : {}),
+    ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
+    ...extra,
+    ...warnings,
+  };
+}
+
+/** Drops the activity history, which carries old field values and grows without bound. */
+function withoutActivity<T>(record: T): T {
+  if (!record || typeof record !== "object") return record;
+  const { activity: _activity, ...rest } = record as Json;
+  return rest as T;
+}
+
 /** Per-request API key (HTTP mode). Falls back to DUEEY_API_KEY (stdio mode). */
 export const apiKeyStore = new AsyncLocalStorage<string>();
 const getApiKey = () => apiKeyStore.getStore() ?? process.env.DUEEY_API_KEY ?? "";
@@ -52,7 +102,7 @@ async function dueeyFetch(
 
 export function createServer(): Server {
 const server = new Server(
-  { name: "dueey-mcp", version: "1.5.0" },
+  { name: "dueey-mcp", version: "1.6.0" },
   {
     capabilities: { tools: {} },
     instructions:
@@ -287,7 +337,7 @@ const TOOLS = [
     {
       name: "move_card",
       description:
-        "Move a card to another list (possibly on another board you can access) and/or reorder it within its list. Position defaults to the bottom of the target list.",
+        "Move a card to another list (possibly on another board you can access) and/or reorder it within its list. Position defaults to the bottom of the target list." + CONFIRMATION_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -304,7 +354,7 @@ const TOOLS = [
     {
       name: "set_checklist_item",
       description:
-        "Check or uncheck ONE checklist item on a card without resending the whole checklist. Identify the item by 0-based `index` or by `text` (case-insensitive exact match).",
+        "Check or uncheck ONE checklist item on a card without resending the whole checklist. Identify the item by 0-based `index` or by `text` (case-insensitive exact match)." + CONFIRMATION_NOTE + " Also returns `item` and `checklistProgress` (done/total).",
       inputSchema: {
         type: "object",
         required: ["id", "completed"],
@@ -319,7 +369,7 @@ const TOOLS = [
     {
       name: "archive_card",
       description:
-        "Archive (soft-delete) a card. It disappears from boards and default listings but can be brought back with restore_card. Prefer this over any destructive action; confirm with the user before archiving cards they did not ask you to remove.",
+        "Archive (soft-delete) a card. It disappears from boards and default listings but can be brought back with restore_card. Prefer this over any destructive action; confirm with the user before archiving cards they did not ask you to remove." + CONFIRMATION_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -328,7 +378,7 @@ const TOOLS = [
     },
     {
       name: "restore_card",
-      description: "Restore a previously archived card.",
+      description: "Restore a previously archived card." + CONFIRMATION_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -338,7 +388,7 @@ const TOOLS = [
     {
       name: "claim_next_card",
       description:
-        "Atomically claim the next unassigned card for an agent, ordered by board position, list position, then AI rank — so parallel agents don't grab the same card. Sets members/assignee to agentId.",
+        "Atomically claim the next unassigned card for an agent, ordered by board position, list position, then AI rank — so parallel agents don't grab the same card. Sets members/assignee to agentId. Returns {claimedBy, card}; the card omits activity history (get_card with includeActivity: true returns it).",
       inputSchema: {
         type: "object",
         required: ["agentId"],
@@ -351,19 +401,21 @@ const TOOLS = [
     },
     {
       name: "get_card",
-      description: "Get a single card by its UUID or cardKey (e.g. SWAT-42).",
+      description:
+        "Get a single card by its UUID or cardKey (e.g. SWAT-42). Activity history is omitted unless you pass includeActivity: true or name `activity` in `fields`.",
       inputSchema: {
         type: "object",
         required: ["id"],
         properties: {
           id: { type: "string", description: "Card UUID or cardKey" },
-          fields: { type: "string" },
+          fields: { type: "string", description: "Comma-separated fields to return" },
+          includeActivity: { type: "boolean", description: "Also return the card's activity history (can be large). Default false." },
         },
       },
     },
     {
       name: "create_card",
-      description: "Create a new card in a list.",
+      description: "Create a new card in a list." + CONFIRMATION_NOTE,
       inputSchema: {
         type: "object",
         required: ["listId", "title"],
@@ -437,7 +489,7 @@ const TOOLS = [
     },
     {
       name: "add_comment",
-      description: "Add a simple text comment to a card.",
+      description: "Add a simple text comment to a card. Returns only the new comment, not the card.",
       inputSchema: {
         type: "object",
         required: ["id", "text"],
@@ -451,7 +503,7 @@ const TOOLS = [
     {
       name: "update_card",
       description:
-        "Update an existing card. Pass only the fields you want to change. Use `listId` to move a card to another list.",
+        "Update an existing card. Pass only the fields you want to change. Use `listId` to move a card to another list." + CONFIRMATION_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -547,7 +599,7 @@ const TOOLS = [
     {
       name: "get_card_context",
       description:
-        "Get a card plus its board (title/goal) and sibling cards on the same board in one call — grounding context for fleshing out or triaging a card without multiple round trips.",
+        "Get a card plus its board (title/goal) and sibling cards on the same board in one call — grounding context for fleshing out or triaging a card without multiple round trips. Activity history of the card and board is omitted (get_card with includeActivity: true returns the card's).",
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -622,7 +674,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   const ok = (data: unknown) => ({
-    content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
   });
 
   switch (name) {
@@ -743,29 +795,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "move_card": {
       const { id, listId, position } = args as { id: string; listId?: string; position?: unknown };
-      return ok(
-        await dueeyFetch(`/cards/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ listId, position: position ?? "bottom" }),
-        })
-      );
+      const sent = { listId, position: position ?? "bottom" };
+      return ok(confirmCard(await dueeyFetch(`/cards/${id}`, { method: "PATCH", body: JSON.stringify(sent) }), sent));
     }
 
     case "archive_card":
+    case "restore_card": {
+      const sent = { deletedAt: name === "archive_card" ? new Date().toISOString() : null };
       return ok(
-        await dueeyFetch(`/cards/${args.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ deletedAt: new Date().toISOString() }),
-        })
+        confirmCard(await dueeyFetch(`/cards/${args.id}`, { method: "PATCH", body: JSON.stringify(sent) }), sent)
       );
-
-    case "restore_card":
-      return ok(
-        await dueeyFetch(`/cards/${args.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ deletedAt: null }),
-        })
-      );
+    }
 
     case "list_board_members":
       return ok(await dueeyFetch(`/boards/${args.boardId}/members`, {}));
@@ -787,8 +827,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         );
       }
       const next = checklist.map((c, n) => (n === i ? { ...c, completed } : c));
+      const updated = await dueeyFetch(`/cards/${id}`, { method: "PATCH", body: JSON.stringify({ checklist: next }) });
+      const stored = (updated.checklist ?? []) as Array<{ text: string; completed: boolean }>;
       return ok(
-        await dueeyFetch(`/cards/${id}`, { method: "PATCH", body: JSON.stringify({ checklist: next }) })
+        confirmCard(updated, { checklist: next }, {
+          item: stored[i] ? { index: i, text: stored[i].text, completed: stored[i].completed } : null,
+          checklistProgress: `${stored.filter((c) => c.completed).length}/${stored.length}`,
+        })
       );
     }
 
@@ -797,38 +842,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "claim_next_card": {
       const { ...body } = args;
-      return ok(
-        await dueeyFetch("/cards/claim-next", {
-          method: "POST",
-          body: JSON.stringify(body),
-        })
-      );
+      const claim = await dueeyFetch("/cards/claim-next", { method: "POST", body: JSON.stringify(body) });
+      return ok({ ...claim, card: withoutActivity(claim.card) });
     }
 
-    case "get_card":
-      return ok(
-        await dueeyFetch(`/cards/${args.id}`, {
-          params: { fields: args.fields as string },
-        })
-      );
+    case "get_card": {
+      let fields = args.fields as string | undefined;
+      const requested = fields?.split(",").map((f) => f.trim()) ?? [];
+      const wantsActivity = args.includeActivity === true || requested.includes("activity");
+      if (fields && wantsActivity && !requested.includes("activity")) fields += ",activity";
+      const card = await dueeyFetch(`/cards/${args.id}`, { params: { fields } });
+      return ok(wantsActivity ? card : withoutActivity(card));
+    }
 
     case "create_card": {
       const { ...body } = args;
-      return ok(
-        await dueeyFetch("/cards", {
-          method: "POST",
-          body: JSON.stringify(body),
-        })
-      );
+      return ok(confirmCard(await dueeyFetch("/cards", { method: "POST", body: JSON.stringify(body) }), body));
     }
 
     case "update_card": {
       const { id, ...body } = args as { id: string; [k: string]: unknown };
+      // The API ignores `assignee` when `members` is also passed.
+      const { assignee: _assignee, ...rest } = body;
+      const sent = "members" in body ? rest : body;
       return ok(
-        await dueeyFetch(`/cards/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify(body),
-        })
+        confirmCard(await dueeyFetch(`/cards/${id}`, { method: "PATCH", body: JSON.stringify(body) }), sent)
       );
     }
 
@@ -866,7 +904,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const card = (await dueeyFetch(`/cards/${args.id}`, {})) as Record<string, unknown>;
       const boardId = card.boardId as string | undefined;
       if (!boardId) {
-        return ok({ card, board: null, siblingCards: [] });
+        return ok({ card: withoutActivity(card), board: null, siblingCards: [] });
       }
       const raw = args.siblingLimit;
       const siblingLimit =
@@ -885,7 +923,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const siblingCards = (siblings as Record<string, unknown>[])
         .filter((c) => c.id !== cardId)
         .slice(0, siblingLimit);
-      return ok({ card, board, siblingCards });
+      return ok({ card: withoutActivity(card), board: withoutActivity(board), siblingCards });
     }
 
     case "report_feedback":
