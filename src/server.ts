@@ -17,12 +17,29 @@ const DEFAULT_SIBLING_LIMIT = 50;
 const CONFIRMATION_NOTE =
   " Returns a short confirmation, not the full card: {id, cardKey, title, listId, changed: [fields now stored as sent], values: {stored values of the short ones}}. Fields the API ignored or altered are listed in `unconfirmed` instead: check them. Writing a checklist also returns `checklistProgress` (done/total). Use get_card for the full card (includeActivity: true for its history).";
 
-/** Drops the activity history, which carries old field values and grows without bound. */
-function withoutActivity<T>(record: T): T {
+/** Card history and threads, which grow without bound; left out of replies that carry many cards. */
+const BULKY_CARD_FIELDS = ["activity", "comments", "attachments", "agentLog"];
+
+/** Drops `keys` from a record, except those the caller named in a `fields` argument. */
+function without<T>(record: T, keys: string[], fields?: unknown): T {
   if (!record || typeof record !== "object") return record;
-  const { activity: _activity, ...rest } = record as Json;
-  return rest as T;
+  const named = typeof fields === "string" ? fields.split(",").map((f) => f.trim()) : [];
+  return Object.fromEntries(
+    Object.entries(record as Json).filter(([k]) => !keys.includes(k) || named.includes(k))
+  ) as T;
 }
+
+/** Drops the activity history, which carries old field values and grows without bound. */
+const withoutActivity = <T>(record: T, fields?: unknown): T => without(record, ["activity"], fields);
+
+const trimCards = (cards: unknown, fields?: unknown) =>
+  Array.isArray(cards) ? cards.map((c) => without(c, BULKY_CARD_FIELDS, fields)) : cards;
+
+const CARD_LIST_NOTE =
+  " Cards omit activity, comments, attachments and agentLog: use get_card for one card's, or name them in `fields` (which then returns only the fields named).";
+const CARD_FIELDS_DESCRIPTION =
+  "Comma-separated fields to return (only these), e.g. 'id,cardKey,title,comments'.";
+const BOARD_WRITE_NOTE = " The reply omits activity history.";
 
 /** Per-request API key (HTTP mode). Falls back to DUEEY_API_KEY (stdio mode). */
 export const apiKeyStore = new AsyncLocalStorage<string>();
@@ -63,7 +80,7 @@ async function dueeyFetch(
 
 export function createServer(): Server {
 const server = new Server(
-  { name: "dueey-mcp", version: "1.6.0" },
+  { name: "dueey-mcp", version: "1.7.0" },
   {
     capabilities: { tools: {} },
     instructions:
@@ -102,13 +119,13 @@ const TOOLS = [
     },
     {
       name: "get_board",
-      description: "Get full details for a single board by its ID or slug, including `repositoryUrl` (GitHub repo) when set.",
+      description: "Get full details for a single board by its ID or slug, including `repositoryUrl` (GitHub repo) when set. Activity history is omitted unless you name `activity` in `fields`.",
       inputSchema: {
         type: "object",
         required: ["id"],
         properties: {
           id: { type: "string", description: "Board ID or slug" },
-          fields: { type: "string" },
+          fields: { type: "string", description: "Comma-separated fields to return (only these)" },
         },
       },
     },
@@ -124,7 +141,7 @@ const TOOLS = [
     {
       name: "create_board",
       description:
-        "Create a brand-new board (project) in a workspace. Creates default lists (To Do / Doing / Done) unless `lists` is passed (pass `lists: []` for no lists).",
+        "Create a brand-new board (project) in a workspace. Creates default lists (To Do / Doing / Done) unless `lists` is passed (pass `lists: []` for no lists)." + BOARD_WRITE_NOTE,
       inputSchema: {
         type: "object",
         required: ["workspaceId", "title"],
@@ -146,7 +163,7 @@ const TOOLS = [
     {
       name: "update_board",
       description:
-        "Update a board's title, description, goal, projectDescription, or repositoryUrl. Structural fields (visibility, cardKeyPrefix, workspaceId) are intentionally not editable via this API.",
+        "Update a board's title, description, goal, projectDescription, or repositoryUrl. Structural fields (visibility, cardKeyPrefix, workspaceId) are intentionally not editable via this API." + BOARD_WRITE_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -174,19 +191,19 @@ const TOOLS = [
     // Lists
     {
       name: "list_lists",
-      description: "Get all lists (columns) for a specific board.",
+      description: "Get all lists (columns) for a specific board. Activity history is omitted unless you name `activity` in `fields`.",
       inputSchema: {
         type: "object",
         required: ["boardId"],
         properties: {
           boardId: { type: "string", description: "Board ID" },
-          fields: { type: "string" },
+          fields: { type: "string", description: "Comma-separated fields to return (only these)" },
         },
       },
     },
     {
       name: "create_list",
-      description: "Create a new list (column) on a board.",
+      description: "Create a new list (column) on a board." + BOARD_WRITE_NOTE,
       inputSchema: {
         type: "object",
         required: ["boardId", "title"],
@@ -205,7 +222,7 @@ const TOOLS = [
     },
     {
       name: "update_list",
-      description: "Rename, reorder, or archive/restore a list. Pass only the fields you want to change.",
+      description: "Rename, reorder, or archive/restore a list. Pass only the fields you want to change." + BOARD_WRITE_NOTE,
       inputSchema: {
         type: "object",
         required: ["id"],
@@ -232,7 +249,7 @@ const TOOLS = [
     {
       name: "list_cards",
       description:
-        "List cards, optionally filtered by board or list. Returns up to `limit` cards (default 50).",
+        "List cards, optionally filtered by board or list. Returns up to `limit` cards (default 50)." + CARD_LIST_NOTE,
       inputSchema: {
         type: "object",
         properties: {
@@ -240,14 +257,14 @@ const TOOLS = [
           listId: { type: "string" },
           limit: { type: "number", description: "Max results (default 50)" },
           unassigned: { type: "boolean", description: "Only return cards with no assignee." },
-          fields: { type: "string" },
+          fields: { type: "string", description: CARD_FIELDS_DESCRIPTION },
         },
       },
     },
     {
       name: "search_cards",
       description:
-        "Search cards across ALL boards (or narrow with boardId/listId). Text `q` matches title, description and card key (e.g. 'SWAT-42'); combine with filters, which are ANDed. Prefer this over list_cards + scanning when looking for something specific.",
+        "Search cards across ALL boards (or narrow with boardId/listId). Text `q` matches title, description and card key (e.g. 'SWAT-42'); combine with filters, which are ANDed. Prefer this over list_cards + scanning when looking for something specific." + CARD_LIST_NOTE,
       inputSchema: {
         type: "object",
         properties: {
@@ -262,14 +279,14 @@ const TOOLS = [
           dueAfter: { type: "string", description: "ISO date/time lower bound for dueDate." },
           completed: { type: "boolean", description: "true = only completed, false = only not completed." },
           limit: { type: "number", description: "Max results (default 50, max 200)" },
-          fields: { type: "string" },
+          fields: { type: "string", description: CARD_FIELDS_DESCRIPTION },
         },
       },
     },
     {
       name: "query_cards",
       description:
-        "Cross-board card query in ONE call (use instead of looping list_cards over every board). Returns {cards, nextCursor}; each card is compact and includes boardId and listRole. Ordered by updatedAt ascending: follow nextCursor to page, or remember the last card's updatedAt and pass it as updatedSince on the next poll to get only changes.",
+        "Cross-board card query in ONE call (use instead of looping list_cards over every board). Returns {cards, nextCursor}; each card is compact (no links, activity, comments, attachments or agentLog; use get_card) and includes boardId and listRole. Ordered by updatedAt ascending: follow nextCursor to page, or remember the last card's updatedAt and pass it as updatedSince on the next poll to get only changes.",
       inputSchema: {
         type: "object",
         properties: {
@@ -607,11 +624,12 @@ const TOOLS = [
     {
       name: "get_data",
       description:
-        "Full export of all workspaces, boards, lists, and cards keyed by ID. Use `compact=true` to omit nulls and heavy fields.",
+        "Full export of all workspaces, boards, lists, and cards keyed by ID. Cards omit activity, comments, attachments and agentLog unless you pass includeHistory: true. Use `compact=true` to also omit nulls and card links.",
       inputSchema: {
         type: "object",
         properties: {
           compact: { type: "boolean" },
+          includeHistory: { type: "boolean", description: "Also return each card's activity, comments, attachments and agentLog (can be very large). No effect with compact. Default false." },
         },
       },
     },
@@ -662,9 +680,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     case "get_board":
       return ok(
-        await dueeyFetch(`/boards/${args.id}`, {
-          params: { fields: args.fields as string },
-        })
+        withoutActivity(
+          await dueeyFetch(`/boards/${args.id}`, {
+            params: { fields: args.fields as string },
+          }),
+          args.fields
+        )
       );
 
     case "list_labels":
@@ -673,73 +694,87 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     case "create_board": {
       const { ...body } = args;
       return ok(
-        await dueeyFetch("/boards", {
-          method: "POST",
-          body: JSON.stringify(body),
-        })
+        withoutActivity(
+          await dueeyFetch("/boards", {
+            method: "POST",
+            body: JSON.stringify(body),
+          })
+        )
       );
     }
 
     case "update_board": {
       const { id, ...body } = args as { id: string; [k: string]: unknown };
       return ok(
-        await dueeyFetch(`/boards/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify(body),
-        })
+        withoutActivity(
+          await dueeyFetch(`/boards/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          })
+        )
       );
     }
 
-    case "list_lists":
-      return ok(
-        await dueeyFetch("/lists", {
-          params: { boardId: args.boardId as string, fields: args.fields as string },
-        })
-      );
+    case "list_lists": {
+      const lists = await dueeyFetch("/lists", {
+        params: { boardId: args.boardId as string, fields: args.fields as string },
+      });
+      return ok(Array.isArray(lists) ? lists.map((l) => withoutActivity(l, args.fields)) : lists);
+    }
 
     case "create_list": {
       const { ...body } = args;
       return ok(
-        await dueeyFetch("/lists", {
-          method: "POST",
-          body: JSON.stringify(body),
-        })
+        withoutActivity(
+          await dueeyFetch("/lists", {
+            method: "POST",
+            body: JSON.stringify(body),
+          })
+        )
       );
     }
 
     case "update_list": {
       const { id, ...body } = args as { id: string; [k: string]: unknown };
       return ok(
-        await dueeyFetch(`/lists/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify(body),
-        })
+        withoutActivity(
+          await dueeyFetch(`/lists/${id}`, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          })
+        )
       );
     }
 
     case "list_cards":
       return ok(
-        await dueeyFetch("/cards", {
-          params: {
-            boardId: args.boardId as string,
-            listId: args.listId as string,
-            limit: args.limit as number,
-            unassigned: args.unassigned ? "1" : undefined,
-            fields: args.fields as string,
-          },
-        })
+        trimCards(
+          await dueeyFetch("/cards", {
+            params: {
+              boardId: args.boardId as string,
+              listId: args.listId as string,
+              limit: args.limit as number,
+              unassigned: args.unassigned ? "1" : undefined,
+              fields: args.fields as string,
+            },
+          }),
+          args.fields
+        )
       );
 
     case "search_cards": {
       const { overdue, completed, ...rest } = args;
       return ok(
-        await dueeyFetch("/cards", {
-          params: {
-            ...(rest as Record<string, string | number | undefined>),
-            overdue: overdue ? "1" : undefined,
-            completed: completed === undefined ? undefined : completed ? "1" : "0",
-          },
-        })
+        trimCards(
+          await dueeyFetch("/cards", {
+            params: {
+              ...(rest as Record<string, string | number | undefined>),
+              overdue: overdue ? "1" : undefined,
+              completed: completed === undefined ? undefined : completed ? "1" : "0",
+            },
+          }),
+          args.fields
+        )
       );
     }
 
@@ -905,12 +940,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         })
       );
 
-    case "get_data":
-      return ok(
-        await dueeyFetch("/data", {
-          params: { compact: args.compact ? "1" : undefined },
-        })
-      );
+    case "get_data": {
+      const data = await dueeyFetch("/data", {
+        params: { compact: args.compact ? "1" : undefined },
+      });
+      if (args.includeHistory === true || !data?.cards) return ok(data);
+      const cards = Object.entries(data.cards).map(([id, c]) => [id, without(c, BULKY_CARD_FIELDS)]);
+      return ok({ ...data, cards: Object.fromEntries(cards) });
+    }
 
     default:
       throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
