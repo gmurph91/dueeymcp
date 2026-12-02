@@ -38,7 +38,9 @@ function confirmCard(card: Json, sent: Json, extra: Json = {}) {
     // Missing from the card after setting a value, or still there after clearing it: don't claim it changed.
     const applied = requested === null ? stored === null : stored !== null;
     (applied ? changed : unconfirmed).push(key);
-    if (key !== "title" && key !== "listId" && JSON.stringify(stored).length <= MAX_ECHO_CHARS) values[key] = stored;
+    // title and listId are already top-level; checklists are long and set_checklist_item reports its item.
+    if (["title", "listId", "checklist"].includes(key) || (!applied && stored === null)) continue;
+    if (JSON.stringify(stored).length <= MAX_ECHO_CHARS) values[key] = stored;
   }
   const warnings = Object.fromEntries(
     ["labelsCreated", "labelWarnings"].filter((k) => card[k] !== undefined).map((k) => [k, card[k]])
