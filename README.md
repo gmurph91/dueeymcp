@@ -116,7 +116,7 @@ Any client that supports MCP over stdio (e.g. Windsurf, Continue, custom setups)
 | `report_feedback` | Send feedback to the Dueey team. The AI is prompted to call it whenever something it needs isn't available |
 | `get_data` | Full export — all workspaces, boards, lists, cards |
 
-Responses are unindented JSON. Card writes (`create_card`, `update_card`, `move_card`, `set_checklist_item`, `archive_card`, `restore_card`) return a short confirmation (`id`, `cardKey`, `title`, `listId`, `changed`, short stored `values`, label warnings) instead of the card; use `get_card` to read it. `get_card_context` and `claim_next_card` omit activity history.
+Responses are unindented JSON. Card writes (`create_card`, `update_card`, `move_card`, `set_checklist_item`, `archive_card`, `restore_card`) return a short confirmation (`id`, `cardKey`, `title`, `listId`, `changed`, short stored `values`, `unconfirmed` for anything the API ignored or altered, label warnings) instead of the card; use `get_card` to read it. `get_card_context` and `claim_next_card` omit activity history.
 
 ---
 

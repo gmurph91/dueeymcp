@@ -6,6 +6,7 @@ import {
   ErrorCode,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
+import { confirmCard, type Json } from "./confirm.js";
 
 const BASE_URL = (process.env.DUEEY_API_URL ?? "https://dueey.com/api/v1").replace(/\/+$/, "");
 
@@ -13,50 +14,8 @@ const BASE_URL = (process.env.DUEEY_API_URL ?? "https://dueey.com/api/v1").repla
 const SIBLING_FIELDS = "id,cardKey,title,priority,labels,listId,assignee,dueDate,agentStatus";
 const DEFAULT_SIBLING_LIMIT = 50;
 
-/** Write replies echo a stored value only if its JSON is at most this long; bigger fields are named only. */
-const MAX_ECHO_CHARS = 120;
-
 const CONFIRMATION_NOTE =
-  " Returns a short confirmation, not the full card: {id, cardKey, title, listId, changed: [field names], values: {stored values of the short ones}}. A field the reply can't confirm is listed in `unconfirmed`. Use get_card for the full card (includeActivity: true for its history).";
-
-type Json = Record<string, unknown>;
-
-/** Compact reply for a card write. `sent` is the fields the caller asked to set; values come from the stored card. */
-function confirmCard(card: Json, sent: Json, extra: Json = {}) {
-  const changed: string[] = [];
-  const unconfirmed: string[] = [];
-  const values: Json = {};
-  for (const [key, requested] of Object.entries(sent)) {
-    if (requested === undefined) continue;
-    // agentSession upserts into the session history; the card has no field of that name.
-    if (key === "agentSession") {
-      (card.agentSessions ? changed : unconfirmed).push(key);
-      if (!("agentSessionId" in sent)) values.agentSessionId = card.agentSessionId ?? null;
-      continue;
-    }
-    const stored = card[key] ?? null;
-    // Missing from the card after setting a value, or still there after clearing it: don't claim it changed.
-    const applied = requested === null ? stored === null : stored !== null;
-    (applied ? changed : unconfirmed).push(key);
-    // title and listId are already top-level; checklists are long and set_checklist_item reports its item.
-    if (["title", "listId", "checklist"].includes(key) || (!applied && stored === null)) continue;
-    if (JSON.stringify(stored).length <= MAX_ECHO_CHARS) values[key] = stored;
-  }
-  const warnings = Object.fromEntries(
-    ["labelsCreated", "labelWarnings"].filter((k) => card[k] !== undefined).map((k) => [k, card[k]])
-  );
-  return {
-    id: card.id,
-    cardKey: card.cardKey,
-    title: card.title,
-    listId: card.listId,
-    changed,
-    ...(Object.keys(values).length > 0 ? { values } : {}),
-    ...(unconfirmed.length > 0 ? { unconfirmed } : {}),
-    ...extra,
-    ...warnings,
-  };
-}
+  " Returns a short confirmation, not the full card: {id, cardKey, title, listId, changed: [fields now stored as sent], values: {stored values of the short ones}}. Fields the API ignored or altered are listed in `unconfirmed` instead: check them. Writing a checklist also returns `checklistProgress` (done/total). Use get_card for the full card (includeActivity: true for its history).";
 
 /** Drops the activity history, which carries old field values and grows without bound. */
 function withoutActivity<T>(record: T): T {
@@ -356,7 +315,7 @@ const TOOLS = [
     {
       name: "set_checklist_item",
       description:
-        "Check or uncheck ONE checklist item on a card without resending the whole checklist. Identify the item by 0-based `index` or by `text` (case-insensitive exact match)." + CONFIRMATION_NOTE + " Also returns `item` and `checklistProgress` (done/total).",
+        "Check or uncheck ONE checklist item on a card without resending the whole checklist. Identify the item by 0-based `index` or by `text` (case-insensitive exact match)." + CONFIRMATION_NOTE + " Also returns the affected `item`.",
       inputSchema: {
         type: "object",
         required: ["id", "completed"],
@@ -520,7 +479,18 @@ const TOOLS = [
           labels: { type: "array", items: { type: "string" }, description: "Label NAMES (replaces the card's full label set) (not IDs), case-insensitive, e.g. [\"bug\", \"launch\"]. Names not yet on the board are created automatically and returned in `labelsCreated`; unusable values are reported in `labelWarnings`." },
           dueDate: { type: "string", nullable: true },
           startDate: { type: "string", nullable: true },
-          checklist: { type: "array" },
+          checklist: {
+            type: "array",
+            description: "Replaces the whole checklist. Items without `text` are dropped.",
+            items: {
+              type: "object",
+              required: ["text"],
+              properties: {
+                text: { type: "string" },
+                completed: { type: "boolean" },
+              },
+            },
+          },
           listId: { type: "string", description: "Move card to this list" },
           members: { type: "array", items: { type: "string" }, description: "Assignee(s) — user id/email or agent id. Pass [] to unassign." },
           assignee: { type: "string", nullable: true, description: "Shorthand for a single assignee; ignored if members is also passed." },
@@ -834,7 +804,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return ok(
         confirmCard(updated, { checklist: next }, {
           item: stored[i] ? { index: i, text: stored[i].text, completed: stored[i].completed } : null,
-          checklistProgress: `${stored.filter((c) => c.completed).length}/${stored.length}`,
         })
       );
     }
